@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Countdown</title>
+<style>
+  :root{--bg:#0b0b0c;--ink:#ece9e2;--dim:rgba(236,233,226,.42);--accent:#ff5a36}
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--ink);
+    font-family:"Helvetica Neue",Helvetica,"Inter",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+
+  .stage{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
+  #num{display:flex;font-size:min(36vmin,320px);font-weight:200;line-height:1.05;letter-spacing:-.03em;
+       font-variant-numeric:tabular-nums;color:var(--ink);transition:color .6s ease}
+  #num.urgent{color:var(--accent)}
+  .slot{position:relative;display:inline-block;width:.6em;height:1.05em;overflow:hidden}
+  .ch{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;will-change:transform,opacity}
+  #unit{margin-top:.4vmin;font-size:11px;letter-spacing:.42em;text-transform:uppercase;color:var(--dim);
+        font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;padding-left:.42em}
+
+  .meta{position:fixed;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:11px;letter-spacing:.18em;
+        text-transform:uppercase;color:var(--dim)}
+  #tl{top:max(22px,3.5vh);right:max(22px,3vw)}
+  #br{bottom:max(22px,3.5vh);right:max(22px,3vw);font-variant-numeric:tabular-nums}
+  #btn{text-decoration:none;position:fixed;bottom:max(22px,3.5vh);left:50%;transform:translateX(-50%);background:none;border:0;color:var(--dim);
+       font:inherit;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:11px;letter-spacing:.18em;
+       text-transform:uppercase;cursor:pointer;padding:10px 14px;border-bottom:1px solid transparent;transition:color .2s,border-color .2s}
+  #btn:hover{color:var(--ink);border-bottom-color:var(--ink)}
+  #btn:focus-visible{outline:1px solid var(--ink);outline-offset:3px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="stage">
+  <div id="num" aria-live="off"></div>
+  <div id="unit">seconds left</div>
+</div>
+<div class="meta" id="tl">T − 60</div>
+<div class="meta" id="br">00 : 00.0</div>
+<a id="btn" href="https://t.me/" target="_blank" rel="noopener noreferrer">Join Telegram</a>
+
+<script>
+(() => {
+  'use strict';
+  const TOTAL = 60;
+  const INK = '236,233,226', ACC = '255,90,54';
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const numEl = document.getElementById('num');
+  const tl = document.getElementById('tl');
+  const br = document.getElementById('br');
+  const unit = document.getElementById('unit');
+  const btn = document.getElementById('btn');
+
+  /* ---------- rolling digits (new digit drops in from the top) ---------- */
+  const slots = [0, 1].map(() => {
+    const s = document.createElement('span'); s.className = 'slot';
+    const c = document.createElement('span'); c.className = 'ch'; s.appendChild(c);
+    numEl.appendChild(s); return s;
+  });
+  function setCh(slot, ch, animate) {
+    const cur = slot.lastElementChild;
+    if (cur.textContent === ch) return;
+    if (!animate || reduce) { while (slot.children.length > 1) slot.firstElementChild.remove(); cur.textContent = ch; return; }
+    const n = document.createElement('span'); n.className = 'ch'; n.textContent = ch; slot.appendChild(n);
+    const o = { duration: 460, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'both' };
+    n.animate([{ transform: 'translateY(-100%)', opacity: 0 }, { transform: 'translateY(0)', opacity: 1 }], o);
+    cur.animate([{ transform: 'translateY(0)', opacity: 1 }, { transform: 'translateY(100%)', opacity: 0 }], o).onfinish = () => cur.remove();
+  }
+  function setNumber(v, animate) {
+    const t = String(v).padStart(2, '0');
+    setCh(slots[0], t[0], animate); setCh(slots[1], t[1], animate);
+  }
+  setNumber(TOTAL, false);
+
+  /* ---------- canvas scene ---------- */
+  let W = 0, H = 0, DPR = 1, cx = 0, cy = 0, R = 0;
+  let orbits = [];
+
+  function build() {
+    const small = Math.min(W, H) < 620;
+    const count = small ? 8 : 10;
+    orbits = [];
+    for (let i = 0; i < count; i++) {
+      const t = i / (count - 1);
+      orbits.push({
+        r: R * (0.34 + t * 0.66),
+        n: Math.round(7 + i * (small ? 3.2 : 4.2)),
+        w: (0.05 + 0.55 / (i + 2.2)) * (i % 2 ? -1 : 1),   // inner orbits turn faster, alternating direction
+        a: Math.random() * Math.PI * 2,
+        dot: small ? 1.6 + t * 1.2 : 2 + t * 1.6,
+        ringEvery: 3 + (i % 3),                                // every k-th body is an open circle
+        ringR: (small ? 5 : 7) + t * 3,
+        alpha: 0.35 + (1 - t) * 0.5
+      });
+    }
+  }
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 1.75);
+    W = innerWidth; H = innerHeight;
+    canvas.width = Math.floor(W * DPR); canvas.height = Math.floor(H * DPR);
+    cx = W / 2; cy = H / 2;
+    R = Math.min(W, H) * 0.44;
+    build();
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  /* ---------- state ---------- */
+  let start = performance.now();
+  let lastShown = TOTAL;
+  let ripples = [];
+  let spin = 1, paused = false, pauseAt = 0, last = performance.now();
+  const TAU = Math.PI * 2;
+
+  function restart() {
+    start = performance.now(); lastShown = TOTAL; ripples = [];
+    setNumber(TOTAL, true);
+    numEl.classList.remove('urgent');
+    unit.textContent = 'seconds left';
+  }
+    addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); restart(); } });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { paused = true; pauseAt = performance.now(); }
+    else { paused = false; const n = performance.now(); start += n - pauseAt; last = n; requestAnimationFrame(frame); }
+  });
+
+  /* ---------- drawing helpers ---------- */
+  function drawRuler(remain) {
+    const x = Math.max(30, W * 0.055);
+    const top = H * 0.14, len = H * 0.72;
+    ctx.font = '11px ui-monospace,Menlo,Consolas,monospace';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 1;
+    for (let s = 0; s <= TOTAL; s++) {
+      const y = top + ((TOTAL - s) / TOTAL) * len;      // 60 at the top, 0 at the bottom
+      const major = s % 10 === 0, mid = s % 5 === 0;
+      const passed = s > remain;
+      const L = major ? 16 : mid ? 10 : 5;
+      ctx.strokeStyle = `rgba(${INK},${passed ? 0.14 : major ? 0.75 : 0.38})`;
+      ctx.beginPath(); ctx.moveTo(x, y + .5); ctx.lineTo(x + L, y + .5); ctx.stroke();
+      if (major) {
+        ctx.fillStyle = `rgba(${INK},${passed ? 0.22 : 0.6})`;
+        ctx.textAlign = 'left';
+        ctx.fillText(String(s).padStart(2, '0'), x + 24, y);
+      }
+    }
+    // descending marker
+    const my = top + ((TOTAL - remain) / TOTAL) * len;
+    ctx.strokeStyle = `rgb(${ACC})`; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(x - 8, my); ctx.lineTo(x + 22, my); ctx.stroke();
+    ctx.fillStyle = `rgb(${ACC})`;
+    ctx.beginPath(); ctx.moveTo(x - 8, my - 4); ctx.lineTo(x - 2, my); ctx.lineTo(x - 8, my + 4); ctx.closePath(); ctx.fill();
+  }
+
+  function frame(now) {
+    if (paused) return;
+    const dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+
+    const elapsed = (now - start) / 1000;
+    const remain = Math.max(0, TOTAL - elapsed);
+    const shown = Math.ceil(remain);
+    const p = remain / TOTAL;
+    const urgency = remain <= 10 ? 1 - remain / 10 : 0;
+    const done = remain === 0;
+
+    if (shown !== lastShown) {
+      lastShown = shown;
+      setNumber(shown, true);
+      ripples.push(now);
+      if (ripples.length > 3) ripples.shift();
+      numEl.classList.toggle('urgent', shown <= 10);
+      tl.textContent = 'T − ' + String(shown).padStart(2, '0');
+      if (done) unit.textContent = "time's up";
+    }
+    const mm = Math.floor(remain / 60), ss = Math.floor(remain % 60), ds = Math.floor((remain % 1) * 10);
+    br.textContent = String(mm).padStart(2, '0') + ' : ' + String(ss).padStart(2, '0') + '.' + ds;
+
+    // smooth speed control (accelerates in the last 10 s, settles when finished)
+    const target = (reduce ? 0.3 : 1) * (done ? 0.15 : 1 + urgency * 1.6);
+    spin += (target - spin) * Math.min(1, dt * 3);
+
+    /* background */
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = '#0b0b0c';
+    ctx.fillRect(0, 0, W, H);
+
+    /* orbit guides */
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = `rgba(${INK},0.07)`;
+    ctx.beginPath();
+    for (const o of orbits) { ctx.moveTo(cx + o.r, cy); ctx.arc(cx, cy, o.r, 0, TAU); }
+    ctx.stroke();
+
+    /* bodies on each orbit */
+    for (const o of orbits) {
+      o.a += o.w * spin * dt;
+      const step = TAU / o.n;
+
+      ctx.fillStyle = `rgba(${INK},${o.alpha})`;
+      ctx.beginPath();
+      for (let k = 0; k < o.n; k++) {
+        if (k % o.ringEvery === 0 || k === 0) continue;
+        const a = o.a + k * step, x = cx + Math.cos(a) * o.r, y = cy + Math.sin(a) * o.r;
+        ctx.moveTo(x + o.dot, y); ctx.arc(x, y, o.dot, 0, TAU);
+      }
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(${INK},${o.alpha * 0.8})`;
+      ctx.beginPath();
+      for (let k = o.ringEvery; k < o.n; k += o.ringEvery) {
+        const a = o.a + k * step, x = cx + Math.cos(a) * o.r, y = cy + Math.sin(a) * o.r;
+        ctx.moveTo(x + o.ringR, y); ctx.arc(x, y, o.ringR, 0, TAU);
+      }
+      ctx.stroke();
+
+      // one accent body per orbit
+      const ax = cx + Math.cos(o.a) * o.r, ay = cy + Math.sin(o.a) * o.r;
+      ctx.fillStyle = `rgb(${ACC})`;
+      ctx.beginPath(); ctx.arc(ax, ay, o.dot + 0.8, 0, TAU); ctx.fill();
+    }
+
+    /* per-second ripple */
+    for (const t0 of ripples) {
+      const k = (now - t0) / 1100;
+      if (k >= 1) continue;
+      const e = 1 - Math.pow(1 - k, 3);
+      ctx.strokeStyle = `rgba(${INK},${0.22 * (1 - k)})`;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 0.3 + e * R * 0.8, 0, TAU); ctx.stroke();
+    }
+
+    /* outer progress ring (drains clockwise) */
+    const pr = R * 1.07;
+    ctx.lineWidth = 2; ctx.lineCap = 'round';
+    ctx.strokeStyle = `rgba(${INK},0.1)`;
+    ctx.beginPath(); ctx.arc(cx, cy, pr, 0, TAU); ctx.stroke();
+    if (p > 0) {
+      ctx.strokeStyle = `rgb(${ACC})`;
+      ctx.beginPath(); ctx.arc(cx, cy, pr, -Math.PI / 2, -Math.PI / 2 + TAU * p); ctx.stroke();
+      const ha = -Math.PI / 2 + TAU * p;
+      ctx.fillStyle = `rgb(${INK})`;
+      ctx.beginPath(); ctx.arc(cx + Math.cos(ha) * pr, cy + Math.sin(ha) * pr, 3.5, 0, TAU); ctx.fill();
+    }
+    ctx.lineCap = 'butt';
+
+    drawRuler(remain);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
